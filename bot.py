@@ -154,9 +154,11 @@ class WagmiBot(commands.Bot):
         valid_url = job.link if is_valid_url(job.link) else None
         location = job.location or "Not specified"
         posted_date = job.date_posted or "Unknown date"
+        job_type = getattr(job, "job_type", "intern")
+        job_badge = "🚀 New Grad" if job_type == "new_grad" else "🎓 Internship"
         embed = discord.Embed(
             title=f"{emoji} {job.title}",
-            description=f"**{job.company}**",
+            description=f"**{job.company}** • {job_badge}",
             color=color,
             url=valid_url,
             timestamp=datetime.now(),
@@ -169,7 +171,7 @@ class WagmiBot(commands.Bot):
                 value=f"[Open application]({valid_url})",
                 inline=False,
             )
-        embed.set_footer(text="Wagmi Bot • Auto-updated every 30m")
+        embed.set_footer(text=f"Wagmi Bot • {job_badge} • Auto-updated every 30m")
         return embed
 
     async def fetch_and_post_jobs(self):
@@ -184,7 +186,7 @@ class WagmiBot(commands.Bot):
             logger.info(f"Posting to {len(channel_ids)} channel(s): {channel_ids}")
 
             logger.info("Fetching today's jobs from GitHub...")
-            jobs = await asyncio.to_thread(self.job_scraper.fetch_jobs, only_today=True)
+            jobs = await asyncio.to_thread(self.job_scraper.fetch_jobs, only_today=True, job_type="all")
             if not jobs:
                 logger.info("No jobs found or error occurred.")
                 return
@@ -198,7 +200,8 @@ class WagmiBot(commands.Bot):
                 embed = self.create_job_embed(job)
                 matching_targets = [
                     t for t in targets
-                    if job_matches_guild_filters(job, t["filters"])
+                    if (t.get("job_type", "intern") in ("all", getattr(job, "job_type", "intern")))
+                    and job_matches_guild_filters(job, t["filters"])
                 ]
                 if not matching_targets:
                     continue
@@ -215,7 +218,7 @@ class WagmiBot(commands.Bot):
                         messages_sent += 1
                         self.stats["total_posted_today"] += 1
                         logger.info(
-                            f"Posted {job.company} - {job.title} to channel {channel_id}"
+                            f"Posted {job.company} - {job.title} ({job.job_type}) to channel {channel_id}"
                         )
                         await asyncio.sleep(1)
                     except Exception as e:
@@ -437,10 +440,18 @@ class SetupView(discord.ui.View):
         return perms.manage_guild or perms.manage_channels or interaction.user.guild_permissions.administrator
 
     async def _status_embed(self) -> discord.Embed:
-        channels: List[int] = self.bot.storage.get_posting_channels(self.guild_id)
+        channels: List[dict] = self.bot.storage.get_posting_channels(self.guild_id)
         filters = self.bot.storage.get_guild_filters(self.guild_id)
 
-        channel_lines = [f"<#{cid}>" for cid in channels] if channels else ["None configured"]
+        if channels:
+            channel_lines = []
+            for ch in channels:
+                jtype = ch.get("job_type", "intern")
+                badge = "🎓 Internship" if jtype == "intern" else ("🚀 New Grad" if jtype == "new_grad" else "⚡ Both Intern & New Grad")
+                channel_lines.append(f"<#{ch['channel_id']}> ({badge})")
+        else:
+            channel_lines = ["None configured"]
+
         if filters.is_empty:
             filter_lines = ["None — all jobs are posted"]
         else:
@@ -448,7 +459,7 @@ class SetupView(discord.ui.View):
 
         embed = discord.Embed(
             title="⚙️ Wagmi Bot Server Setup",
-            description="Configure where new internship jobs are posted for this server.",
+            description="Configure where new internship and new grad jobs are posted for this server.",
             color=discord.Color.green(),
         )
         embed.add_field(name="📢 Posting Channels", value="\n".join(channel_lines), inline=False)
@@ -456,30 +467,58 @@ class SetupView(discord.ui.View):
         embed.add_field(
             name="Tips",
             value=(
-                "• **Add This Channel** registers the channel you're in.\n"
-                "• Use `/filter add` to filter by region, company, or remote.\n"
-                "• Commands work in any channel."
+                "• Set this channel for **Internships**, **New Grad**, or **Both** using buttons below.\n"
+                "• You can route Internships and New Grad jobs to completely different channels!\n"
+                "• Use `/filter add` to filter by region, company, or remote."
             ),
             inline=False,
         )
         embed.set_footer(text=f"Server ID: {self.guild_id}")
         return embed
 
-    @discord.ui.button(label="➕ Add This Channel", style=discord.ButtonStyle.green)
-    async def add_channel(self, interaction: discord.Interaction, button: discord.ui.Button):
+    @discord.ui.button(label="🎓 Set Internships", style=discord.ButtonStyle.green)
+    async def add_channel_intern(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not self._can_manage(interaction):
             await interaction.response.send_message(
                 "❌ You need **Manage Server** or **Manage Channels** to configure the bot.",
                 ephemeral=True,
             )
             return
-        ok = self.bot.storage.add_posting_channel(self.guild_id, self.channel_id)
+        ok = self.bot.storage.add_posting_channel(self.guild_id, self.channel_id, "intern")
         if ok:
             await interaction.response.edit_message(embed=await self._status_embed(), view=self)
         else:
             await interaction.response.send_message("❌ Failed to save channel.", ephemeral=True)
 
-    @discord.ui.button(label="➖ Remove This Channel", style=discord.ButtonStyle.red)
+    @discord.ui.button(label="🚀 Set New Grad", style=discord.ButtonStyle.blurple)
+    async def add_channel_new_grad(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self._can_manage(interaction):
+            await interaction.response.send_message(
+                "❌ You need **Manage Server** or **Manage Channels** to configure the bot.",
+                ephemeral=True,
+            )
+            return
+        ok = self.bot.storage.add_posting_channel(self.guild_id, self.channel_id, "new_grad")
+        if ok:
+            await interaction.response.edit_message(embed=await self._status_embed(), view=self)
+        else:
+            await interaction.response.send_message("❌ Failed to save channel.", ephemeral=True)
+
+    @discord.ui.button(label="⚡ Set Both (All)", style=discord.ButtonStyle.blurple)
+    async def add_channel_all(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self._can_manage(interaction):
+            await interaction.response.send_message(
+                "❌ You need **Manage Server** or **Manage Channels** to configure the bot.",
+                ephemeral=True,
+            )
+            return
+        ok = self.bot.storage.add_posting_channel(self.guild_id, self.channel_id, "all")
+        if ok:
+            await interaction.response.edit_message(embed=await self._status_embed(), view=self)
+        else:
+            await interaction.response.send_message("❌ Failed to save channel.", ephemeral=True)
+
+    @discord.ui.button(label="🗑️ Remove Channel", style=discord.ButtonStyle.red)
     async def remove_channel(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not self._can_manage(interaction):
             await interaction.response.send_message(
@@ -493,7 +532,7 @@ class SetupView(discord.ui.View):
         else:
             await interaction.response.send_message("❌ Failed to remove channel.", ephemeral=True)
 
-    @discord.ui.button(label="🔄 Refresh", style=discord.ButtonStyle.blurple)
+    @discord.ui.button(label="🔄 Refresh", style=discord.ButtonStyle.gray)
     async def refresh(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.edit_message(embed=await self._status_embed(), view=self)
 
@@ -572,13 +611,39 @@ def register_commands(bot: WagmiBot):
 
     bot.warm_autocomplete_cache = warm_autocomplete_cache
 
+    SETUP_CHOICES = [
+        discord.app_commands.Choice(name="Internships", value="intern"),
+        discord.app_commands.Choice(name="New Grad", value="new_grad"),
+        discord.app_commands.Choice(name="Both / All Jobs", value="all"),
+    ]
+
+    CATEGORY_CHOICES = [
+        discord.app_commands.Choice(name="All Jobs", value="all"),
+        discord.app_commands.Choice(name="Internships", value="intern"),
+        discord.app_commands.Choice(name="New Grad", value="new_grad"),
+    ]
+
     @bot.tree.command(name="setup", description="Configure posting channels for this server")
-    async def setup_slash(interaction: discord.Interaction):
+    @discord.app_commands.describe(category="Position category to post in this channel (Internships, New Grad, or Both)")
+    @discord.app_commands.choices(category=SETUP_CHOICES)
+    async def setup_slash(interaction: discord.Interaction, category: Optional[str] = None):
         if not interaction.guild:
             await interaction.response.send_message(
                 "❌ Run `/setup` inside a server, not in DMs.", ephemeral=True
             )
             return
+        if category:
+            perms = interaction.user.guild_permissions
+            if not (perms.manage_guild or perms.manage_channels or perms.administrator):
+                await interaction.response.send_message(
+                    "❌ You need **Manage Server** or **Manage Channels** to configure the bot.",
+                    ephemeral=True,
+                )
+                return
+            ok = bot.storage.add_posting_channel(interaction.guild.id, interaction.channel_id, category)
+            if not ok:
+                await interaction.response.send_message("❌ Failed to save posting channel.", ephemeral=True)
+                return
         view = SetupView(bot, interaction.guild.id, interaction.channel_id)
         embed = await view._status_embed()
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
@@ -751,15 +816,18 @@ def register_commands(bot: WagmiBot):
             logger.error(f"Filter autocomplete error: {e}")
             return []
 
-    @bot.tree.command(name="latest", description="Show the 5 most recent tech internship postings")
-    async def latest_slash(interaction: discord.Interaction):
+    @bot.tree.command(name="latest", description="Show the 5 most recent tech job postings")
+    @discord.app_commands.describe(category="Category of jobs to display (Internships, New Grad, or All)")
+    @discord.app_commands.choices(category=CATEGORY_CHOICES)
+    async def latest_slash(interaction: discord.Interaction, category: str = "all"):
         await interaction.response.defer()
         try:
-            jobs = await asyncio.to_thread(bot.job_scraper.fetch_jobs, only_today=False)
+            jobs = await asyncio.to_thread(bot.job_scraper.fetch_jobs, False, category)
             if not jobs:
                 await interaction.followup.send("❌ No jobs found.")
                 return
-            view = JobResultsView(jobs, "🆕 Latest Tech Internships", per_page=5)
+            cat_display = "Tech Internships" if category == "intern" else ("New Grad Positions" if category == "new_grad" else "Tech Jobs")
+            view = JobResultsView(jobs, f"🆕 Latest {cat_display}", per_page=5)
             await interaction.followup.send(embed=view.get_embed(), view=view)
         except Exception as e:
             logger.error(f"Error in latest command: {e}")
@@ -778,11 +846,12 @@ def register_commands(bot: WagmiBot):
         await interaction.response.send_message(embed=embed)
 
     @bot.tree.command(name="company", description="Search recent jobs at a specific company")
-    @discord.app_commands.describe(name="Company name to search for")
-    async def company_slash(interaction: discord.Interaction, name: str):
+    @discord.app_commands.describe(name="Company name to search for", category="Category of jobs to search")
+    @discord.app_commands.choices(category=CATEGORY_CHOICES)
+    async def company_slash(interaction: discord.Interaction, name: str, category: str = "all"):
         await interaction.response.defer()
         try:
-            jobs = await asyncio.to_thread(bot.job_scraper.fetch_jobs, only_today=False)
+            jobs = await asyncio.to_thread(bot.job_scraper.fetch_jobs, False, category)
             company_jobs = [j for j in jobs if name.lower() in j.company.lower()]
             if not company_jobs:
                 await interaction.followup.send(f"❌ No jobs found for **{name}**.")

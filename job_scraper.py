@@ -14,12 +14,16 @@ class Job:
     link: Optional[str] = None
     date_posted: Optional[str] = None
     timestamp: float = 0.0
+    job_type: str = "intern"  # "intern" or "new_grad"
 
 
 class JobScraper:
     """Scrapes job listings from GitHub JSON source."""
     
-    GITHUB_JSON_URL = "https://raw.githubusercontent.com/SimplifyJobs/Summer2026-Internships/dev/.github/scripts/listings.json"
+    INTERNSHIP_JSON_URL = "https://raw.githubusercontent.com/SimplifyJobs/Summer2026-Internships/dev/.github/scripts/listings.json"
+    NEW_GRAD_JSON_URL = "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/.github/scripts/listings.json"
+    # Backward compatibility fallback URL
+    GITHUB_JSON_URL = INTERNSHIP_JSON_URL
     
     # All tech-related keywords to be as inclusive as possible
     TECH_KEYWORDS = [
@@ -46,16 +50,12 @@ class JobScraper:
     def __init__(self):
         self.all_keywords = self.TECH_KEYWORDS
     
-    def fetch_jobs(self, only_today: bool = False) -> List[Job]:
-        """Fetch and parse jobs from GitHub JSON."""
+    def _fetch_from_url(self, url: str, job_type_label: str, today_start: float, only_today: bool) -> List[Job]:
+        """Helper to fetch and parse jobs from a single GitHub JSON URL."""
         try:
-            response = requests.get(self.GITHUB_JSON_URL, timeout=10)
+            response = requests.get(url, timeout=10)
             response.raise_for_status()
             listings = response.json()
-            
-            # Start of today (local time)
-            now = datetime.now()
-            today_start = datetime(now.year, now.month, now.day).timestamp()
             
             jobs = []
             for item in listings:
@@ -98,16 +98,29 @@ class JobScraper:
                         location=location_str,
                         link=item.get('url'),
                         date_posted=date_posted,
-                        timestamp=float(date_posted_ts)
+                        timestamp=float(date_posted_ts),
+                        job_type=job_type_label
                     )
                     jobs.append(job)
-            
-            # Sort by absolute timestamp (newest first)
-            jobs.sort(key=lambda x: x.timestamp, reverse=True)
             return jobs
         except Exception as e:
             import traceback
             traceback.print_exc()
-            print(f"Error fetching/parsing jobs: {e}")
+            print(f"Error fetching/parsing jobs from {url}: {e}")
             return []
+
+    def fetch_jobs(self, only_today: bool = False, job_type: str = "all") -> List[Job]:
+        """Fetch and parse jobs from GitHub JSON sources."""
+        now = datetime.now()
+        today_start = datetime(now.year, now.month, now.day).timestamp()
+        
+        jobs = []
+        if job_type in ("intern", "all"):
+            jobs.extend(self._fetch_from_url(self.INTERNSHIP_JSON_URL, "intern", today_start, only_today))
+        if job_type in ("new_grad", "all"):
+            jobs.extend(self._fetch_from_url(self.NEW_GRAD_JSON_URL, "new_grad", today_start, only_today))
+            
+        # Sort by absolute timestamp (newest first)
+        jobs.sort(key=lambda x: x.timestamp, reverse=True)
+        return jobs
 

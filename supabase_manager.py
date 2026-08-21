@@ -31,6 +31,7 @@ class SupabaseManager:
 
     def is_duplicate(self, job: Job) -> bool:
         try:
+            job_type = getattr(job, "job_type", "intern")
             result = (
                 self.client.table("job_history")
                 .select("id")
@@ -38,6 +39,7 @@ class SupabaseManager:
                 .eq("title", job.title)
                 .eq("location", job.location or "")
                 .eq("posted_at_ts", job.timestamp)
+                .eq("job_type", job_type)
                 .limit(1)
                 .execute()
             )
@@ -55,6 +57,7 @@ class SupabaseManager:
                     "location": job.location or "",
                     "link": job.link or "",
                     "posted_at_ts": job.timestamp,
+                    "job_type": getattr(job, "job_type", "intern"),
                 }
             ).execute()
         except Exception as e:
@@ -91,24 +94,45 @@ class SupabaseManager:
         except Exception as e:
             logger.error(f"Supabase ensure guild failed: {e}")
 
-    def get_posting_channels(self, guild_id: int) -> List[int]:
+    def get_posting_channels(self, guild_id: int) -> List[dict]:
+        """Return list of dicts with channel_id and job_type for a guild."""
         try:
             result = (
                 self.client.table("guild_posting_channels")
-                .select("channel_id")
+                .select("channel_id, job_type")
                 .eq("guild_id", guild_id)
                 .execute()
             )
-            return [int(row["channel_id"]) for row in (result.data or [])]
+            return [
+                {
+                    "channel_id": int(row["channel_id"]),
+                    "job_type": row.get("job_type") or "intern",
+                }
+                for row in (result.data or [])
+            ]
         except Exception as e:
             logger.error(f"Supabase get posting channels failed: {e}")
             return []
 
-    def add_posting_channel(self, guild_id: int, channel_id: int) -> bool:
+    def add_posting_channel(self, guild_id: int, channel_id: int, job_type: str = "intern") -> bool:
         self._ensure_guild(guild_id)
         try:
+            existing = (
+                self.client.table("guild_posting_channels")
+                .select("job_type")
+                .eq("guild_id", guild_id)
+                .eq("channel_id", channel_id)
+                .limit(1)
+                .execute()
+            )
+            target_job_type = job_type
+            if existing.data:
+                current_type = existing.data[0].get("job_type") or "intern"
+                if job_type == "all" or (current_type != "all" and current_type != job_type):
+                    target_job_type = "all"
+            
             self.client.table("guild_posting_channels").upsert(
-                {"guild_id": guild_id, "channel_id": channel_id},
+                {"guild_id": guild_id, "channel_id": channel_id, "job_type": target_job_type},
                 on_conflict="guild_id,channel_id",
             ).execute()
             self._touch_guild(guild_id)
@@ -117,8 +141,25 @@ class SupabaseManager:
             logger.error(f"Supabase add posting channel failed: {e}")
             return False
 
-    def remove_posting_channel(self, guild_id: int, channel_id: int) -> bool:
+    def remove_posting_channel(self, guild_id: int, channel_id: int, job_type: Optional[str] = None) -> bool:
         try:
+            if job_type:
+                existing = (
+                    self.client.table("guild_posting_channels")
+                    .select("job_type")
+                    .eq("guild_id", guild_id)
+                    .eq("channel_id", channel_id)
+                    .limit(1)
+                    .execute()
+                )
+                if existing.data and existing.data[0].get("job_type") == "all":
+                    remaining_type = "new_grad" if job_type == "intern" else "intern"
+                    self.client.table("guild_posting_channels").update(
+                        {"job_type": remaining_type}
+                    ).eq("guild_id", guild_id).eq("channel_id", channel_id).execute()
+                    self._touch_guild(guild_id)
+                    return True
+
             self.client.table("guild_posting_channels").delete().eq(
                 "guild_id", guild_id
             ).eq("channel_id", channel_id).execute()
@@ -246,7 +287,7 @@ class SupabaseManager:
         return self.set_guild_filters(guild_id, current)
 
     def get_all_posting_targets(self) -> List[dict]:
-        """Return every configured posting channel with its guild's country filters."""
+        """Return every configured posting channel with its job_type and guild's country filters."""
         try:
             channels_result = self.client.table("guild_posting_channels").select("*").execute()
             if not channels_result.data:
@@ -258,6 +299,7 @@ class SupabaseManager:
             for row in channels_result.data:
                 channel_id = int(row["channel_id"])
                 guild_id = int(row["guild_id"])
+                job_type = row.get("job_type") or "intern"
                 if channel_id in seen_channels:
                     continue
                 seen_channels.add(channel_id)
@@ -266,6 +308,7 @@ class SupabaseManager:
                     {
                         "guild_id": guild_id,
                         "channel_id": channel_id,
+                        "job_type": job_type,
                         "filters": filters,
                     }
                 )
