@@ -125,6 +125,8 @@ All commands work in **any channel**.
 ├── job_scraper.py      # Job fetching and parsing logic
 ├── leetcode_scraper.py # LeetCode question fetching logic
 ├── requirements.txt    # Python dependencies
+├── Procfile           # Heroku worker process definition
+├── .python-version    # Python version pin for Heroku
 ├── .env.example       # Environment variable template
 ├── .gitignore         # Git ignore file
 └── README.md          # This file
@@ -140,8 +142,35 @@ All configuration is done through environment variables in the `.env` file:
 
 ## Hosting
 
-To keep the bot running 24/7, you should host it on a server like Railway, Render, or a VPS.
-The bot includes a Flask keep-alive server for hosting on platforms like Render.
+The bot runs on Heroku as a **worker** dyno (see `Procfile`). A worker dyno has no
+public URL and never sleeps, so no keep-alive web server is needed — unlike Render's
+web services, which sleep without inbound HTTP traffic.
+
+First-time setup:
+
+```bash
+heroku create wagmi-bot
+heroku config:set DISCORD_TOKEN=... SUPABASE_URL=... SUPABASE_KEY=... --app wagmi-bot
+git push heroku main
+heroku ps:scale worker=1 --app wagmi-bot
+heroku ps:type worker=basic --app wagmi-bot
+```
+
+Deploy updates with `git push heroku main`, and tail output with
+`heroku logs --tail --app wagmi-bot`.
+
+Notes:
+
+- `worker=1` must be scaled explicitly; Heroku only auto-starts `web` process types.
+- This is its own Heroku app, separate from any other app on the account (Heroku
+  allows up to 100). Eco's "max 2 concurrent dynos" cap is per app, not per account.
+- `basic` ($7/mo) is preferred over `eco` here. Eco is a flat $5 for a pool of 1000
+  dyno-hours shared by every Eco dyno on the account, and a worker running 24/7
+  burns ~730 of them. Eco web dynos consume nothing while asleep, so the pool can
+  still fit a second low-traffic app — but exhausting it forces *every* Eco dyno on
+  the account to sleep for the rest of the month, with no way to buy more hours.
+- The dyno filesystem is ephemeral and resets on each restart. This is fine: all
+  state lives in Supabase, and `jobs_history.json` is only a legacy migration path.
 
 ## License
 

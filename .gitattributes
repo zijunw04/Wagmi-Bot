@@ -1,0 +1,3 @@
+# Heroku reads these at build/boot time and a stray CR breaks the parse.
+Procfile        text eol=lf
+.python-version text eol=lf

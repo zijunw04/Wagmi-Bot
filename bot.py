@@ -7,8 +7,6 @@ from datetime import datetime
 from typing import List, Optional
 from discord.ext import commands
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from flask import Flask
-from threading import Thread
 from dotenv import load_dotenv
 from job_scraper import JobScraper, Job
 from leetcode_scraper import LeetCodeScraper, LeetCodeProblem
@@ -64,25 +62,6 @@ def autocomplete_matches(options: List[str], current: str, limit: int = 25) -> L
     prefix = [o for o in options if o.lower().startswith(current_lower)]
     substring = [o for o in options if current_lower in o.lower() and o not in prefix]
     return (prefix + substring)[:limit]
-
-
-app = Flask("")
-
-
-@app.route("/")
-def home():
-    return "I'm alive!"
-
-
-def run_flask():
-    port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port)
-
-
-def keep_alive():
-    t = Thread(target=run_flask)
-    t.daemon = True
-    t.start()
 
 
 async def user_is_bot_owner(bot: commands.Bot, user: discord.User | discord.Member) -> bool:
@@ -957,7 +936,6 @@ async def start_bot():
     retry_delay = 60
     max_delay = 600
     logger.info("Initializing environment...")
-    keep_alive()
 
     while True:
         logger.info("Attempting to start Wagmi Bot instance...")
